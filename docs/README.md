@@ -25,6 +25,7 @@ Unified Fitness Dashboard monitors three brands:
 - [API_REFERENCE.md](API_REFERENCE.md) — Module functions, parameters & return contracts
 - [INSTALLATION_GUIDE.md](INSTALLATION_GUIDE.md) — Local setup, dependencies & run commands
 - [TESTING_GUIDE.md](TESTING_GUIDE.md) — Automated test suite & verification procedures
+- [AUTHENTICATION.md](AUTHENTICATION.md) — Google OAuth OIDC setup, email allowlist & deployment security
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — Common errors, root causes & fixes
 - [PROJECT_STATUS.md](PROJECT_STATUS.md) — Live stage-wise status tracker
 

@@ -36,6 +36,7 @@ from collectors.instagram_collector import (
 )
 from collectors.seo_analyzer import analyze_website
 from collectors.website_crawler import crawl_website
+from components.auth import render_sidebar_auth_controls, require_authentication
 from components.charts import (
     average_score_by_brand_chart,
     brand_completeness_chart,
@@ -81,6 +82,13 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+# =====================================================
+# AUTHENTICATION & AUTHORIZATION GATE
+# =====================================================
+
+authorized_email = require_authentication(APP_NAME)
 
 
 # =====================================================
@@ -184,6 +192,9 @@ with st.sidebar:
 
     st.divider()
 
+render_sidebar_auth_controls(authorized_email)
+
+with st.sidebar:
     selected_brand = st.selectbox(
         "Select Brand",
         ["All Brands"] + list(BRANDS.keys()),

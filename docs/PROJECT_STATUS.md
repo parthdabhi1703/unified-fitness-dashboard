@@ -16,6 +16,8 @@
 - [x] Implement Stage 5 (`analytics/reports.py`, `collectors/instagram_collector.py`, deployment configs)
 - [x] Write & run automated test suite (`tests/` — 35 tests covering Stages 1–5)
 - [x] Complete full documentation in `docs/`
+- [x] Implement Google OAuth + email allowlist authentication gate (`components/auth.py`, `.streamlit/secrets.toml.example`, `docs/AUTHENTICATION.md`, `tests/test_auth.py`)
+- [ ] Verify live Google OAuth login locally & on deployed host (requires `pip install "streamlit[auth]"` + Google Cloud OAuth credentials)
 
 ## Known Optional Dependencies / External Environment Notes
 - `openpyxl` enables `.xlsx` Excel workbook downloads (`pip install openpyxl`).
