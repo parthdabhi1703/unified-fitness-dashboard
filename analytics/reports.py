@@ -4,26 +4,158 @@
 from __future__ import annotations
 
 import io
+import json
+import math
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from analytics.comparison import compare_previous_vs_latest
 from analytics.recommendations import generate_recommendations
 
+# Illegal XML 1.0 control characters rejected by openpyxl / Excel
+_EXCEL_ILLEGAL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+# Forbidden Excel worksheet name characters
+_SHEET_FORBIDDEN_CHARS_RE = re.compile(r"[\\/*?:\[\]]")
+
+
+def _sanitize_cell_value(value: Any, for_excel: bool = False) -> Any:
+    """Convert nested, non-finite, control-char, or tz-aware values safely."""
+    if value is None:
+        return None
+
+    # Handle pandas / numpy missing scalars (avoid ambiguity on array/list types)
+    if isinstance(value, (list, tuple, set)):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, dict):
+                parts.append(json.dumps(item, ensure_ascii=False, default=str))
+            else:
+                parts.append(str(item))
+        text = "; ".join(parts)
+        return _EXCEL_ILLEGAL_CHARS_RE.sub("", text) if for_excel else text
+
+    if isinstance(value, dict):
+        text = json.dumps(value, ensure_ascii=False, default=str)
+        return _EXCEL_ILLEGAL_CHARS_RE.sub("", text) if for_excel else text
+
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+
+    if isinstance(value, (float, np.floating)):
+        fval = float(value)
+        if not math.isfinite(fval):
+            return None
+        return fval
+
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+
+    if isinstance(value, pd.Timestamp):
+        if pd.isna(value):
+            return None
+        if for_excel and value.tzinfo is not None:
+            return value.tz_convert("UTC").tz_localize(None).to_pydatetime()
+        return value.to_pydatetime()
+
+    if isinstance(value, datetime):
+        if for_excel and value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
+    if isinstance(value, bytes):
+        text = value.decode("utf-8", errors="replace")
+        return _EXCEL_ILLEGAL_CHARS_RE.sub("", text) if for_excel else text
+
+    if isinstance(value, str):
+        return _EXCEL_ILLEGAL_CHARS_RE.sub("", value) if for_excel else value
+
+    # Generic pandas NA/NaT check for remaining scalar objects
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+
+    text = str(value)
+    return _EXCEL_ILLEGAL_CHARS_RE.sub("", text) if for_excel else text
+
 
 def _flatten_for_export(df: pd.DataFrame) -> pd.DataFrame:
-    """Convert list/dict columns into readable semicolon-separated strings for CSV/Excel."""
-    if df.empty:
-        return df.copy()
+    """Convert list/dict columns into readable semicolon-separated strings for CSV export."""
+    if df is None or df.empty:
+        return pd.DataFrame() if df is None else df.copy()
     out = df.copy()
     for col in out.columns:
-        if out[col].apply(lambda v: isinstance(v, (list, dict))).any():
-            out[col] = out[col].apply(
-                lambda v: "; ".join(str(x) for x in v) if isinstance(v, list) else str(v)
-            )
+        if out[col].dtype == object:
+            out[col] = out[col].apply(lambda v: _sanitize_cell_value(v, for_excel=False))
+    return out
+
+
+def sanitize_sheet_name(raw_name: str, existing_names: set[str]) -> str:
+    """Sanitize and deduplicate an Excel worksheet name (<=31 chars, no forbidden chars)."""
+    cleaned = _SHEET_FORBIDDEN_CHARS_RE.sub("-", str(raw_name or "Sheet")).strip().strip("'")
+    if not cleaned:
+        cleaned = "Sheet"
+    base = cleaned[:31]
+    candidate = base
+    suffix_idx = 2
+    existing_lower = {name.lower() for name in existing_names}
+    while candidate.lower() in existing_lower:
+        suffix = f"_{suffix_idx}"
+        candidate = f"{base[: 31 - len(suffix)]}{suffix}"
+        suffix_idx += 1
+    existing_names.add(candidate)
+    return candidate
+
+
+def _deduplicate_columns(columns: list[Any]) -> list[str]:
+    """Ensure every DataFrame column name is a unique, non-empty string."""
+    seen: dict[str, int] = {}
+    result: list[str] = []
+    for idx, col in enumerate(columns, start=1):
+        name = str(col).strip() if col is not None else ""
+        if not name:
+            name = f"column_{idx}"
+        count = seen.get(name, 0)
+        seen[name] = count + 1
+        result.append(name if count == 0 else f"{name}_{count + 1}")
+    return result
+
+
+def sanitize_dataframe_for_excel(df: pd.DataFrame | None) -> pd.DataFrame:
+    """Prepare any DataFrame for safe OpenPyXL Excel serialization.
+
+    Handles timezone-aware datetimes (converted to UTC naive), nested lists/dicts,
+    NaN/NaT/infinity values, illegal XML control characters, and empty DataFrames
+    without unnecessarily converting numeric columns to strings.
+    """
+    if df is None or df.empty or len(df.columns) == 0:
+        return pd.DataFrame({"Info": ["No data available"]})
+
+    out = df.copy()
+    out.columns = _deduplicate_columns(list(out.columns))
+
+    for col in out.columns:
+        series = out[col]
+        dtype = series.dtype
+
+        if isinstance(dtype, pd.DatetimeTZDtype):
+            # Excel does not support tz-aware datetimes; normalize to UTC naive.
+            out[col] = series.dt.tz_convert("UTC").dt.tz_localize(None)
+        elif pd.api.types.is_datetime64_any_dtype(dtype):
+            out[col] = series
+        elif pd.api.types.is_bool_dtype(dtype):
+            out[col] = series
+        elif pd.api.types.is_numeric_dtype(dtype):
+            out[col] = series.replace([np.inf, -np.inf], np.nan)
+        else:
+            out[col] = series.apply(lambda v: _sanitize_cell_value(v, for_excel=True))
+
     return out
 
 
@@ -42,18 +174,43 @@ def excel_export_available() -> bool:
 
 
 def generate_excel_bytes(sheets: dict[str, pd.DataFrame]) -> bytes:
-    """Generate a multi-sheet ``.xlsx`` workbook in memory using ``openpyxl``."""
+    """Generate a validated multi-sheet ``.xlsx`` workbook in memory using ``openpyxl``."""
     if not excel_export_available():
         raise RuntimeError(
             "Excel export requires 'openpyxl'. Install it with: pip install openpyxl"
         )
 
+    if not sheets:
+        sheets = {"Summary": pd.DataFrame({"Info": ["No data available"]})}
+
     buffer = io.BytesIO()
+    used_names: set[str] = set()
+
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        for sheet_name, df in sheets.items():
-            safe_name = sheet_name[:31].replace("/", "-").replace("\\", "-")
-            export_df = _flatten_for_export(df) if not df.empty else pd.DataFrame({"Info": ["No data available"]})
+        for raw_sheet_name, df in sheets.items():
+            safe_name = sanitize_sheet_name(raw_sheet_name, used_names)
+            export_df = sanitize_dataframe_for_excel(df)
             export_df.to_excel(writer, sheet_name=safe_name, index=False)
+
+            # Set modest readable column widths while guarding against openpyxl quirks
+            worksheet = writer.sheets.get(safe_name)
+            if worksheet is not None:
+                for col_idx, col_name in enumerate(export_df.columns, start=1):
+                    max_len = len(str(col_name))
+                    if not export_df.empty:
+                        sample_lengths = (
+                            export_df[col_name]
+                            .head(100)
+                            .dropna()
+                            .astype(str)
+                            .str.len()
+                        )
+                        if not sample_lengths.empty:
+                            max_len = max(max_len, int(sample_lengths.max()))
+                    adjusted = min(max(max_len + 2, 12), 55)
+                    col_letter = worksheet.cell(row=1, column=col_idx).column_letter
+                    worksheet.column_dimensions[col_letter].width = adjusted
+
     buffer.seek(0)
     return buffer.getvalue()
 

@@ -23,3 +23,11 @@
 ## 6. Empty results or missing `display_columns` error
 - **Cause:** Crawler returned 0 pages (e.g., all blocked by `robots.txt`).
 - **Resolution:** `app.py` now checks `if not pages:` and guards `DataFrame` column selection.
+
+## 7. Excel workbook export fails with `Excel does not support datetimes with timezones`
+- **Cause:** `pages_to_dataframe()` produces a UTC timezone-aware `crawl_dt` column (`datetime64[ns, UTC]`), which `openpyxl` rejects directly.
+- **Resolution:** Fixed via `sanitize_dataframe_for_excel()` and `sanitize_sheet_name()` in `analytics/reports.py`, which normalize tz-aware datetimes to UTC naive, flatten nested lists/dicts, remove `inf`/illegal XML chars, and safely deduplicate sheet names.
+
+## 8. Instagram CSV import rejected
+- **Cause:** Invalid date format (must be strict `YYYY-MM-DD`), negative followers/likes/comments, missing `snapshot_date` / `post_url`, or invalid URL scheme.
+- **Resolution:** Download the exact template from **Instagram Analytics → Import CSV** and correct the flagged row number shown in the error banner.

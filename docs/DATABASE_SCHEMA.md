@@ -9,20 +9,38 @@ erDiagram
     brands ||--o{ crawl_runs : "has"
     crawl_runs ||--o{ pages : "contains"
     brands ||--o{ instagram_snapshots : "tracks"
+    brands ||--o{ instagram_posts : "tracks"
 
     instagram_snapshots {
         INTEGER id PK
         INTEGER brand_id FK "NOT NULL -> brands.id"
         TEXT snapshot_date "NOT NULL (YYYY-MM-DD)"
-        TEXT source "meta_graph_api | manual_csv"
+        TEXT source "manual_public_observation | manual_csv | meta_graph_api"
+        TEXT username
         INTEGER followers
         INTEGER following
         INTEGER posts_count
+        TEXT profile_category
+        TEXT bio
+        TEXT profile_url
         REAL avg_likes
         REAL avg_comments
         REAL engagement_rate
         INTEGER posts_last_30_days
         TEXT notes
+        TEXT created_at "NOT NULL (UTC ISO-8601)"
+    }
+
+    instagram_posts {
+        INTEGER id PK
+        INTEGER brand_id FK "NOT NULL -> brands.id"
+        TEXT post_url "NOT NULL (UNIQUE with brand_id, source)"
+        TEXT post_date "YYYY-MM-DD"
+        TEXT post_type "Image | Reel | Carousel | Other"
+        INTEGER likes
+        INTEGER comments
+        TEXT caption
+        TEXT source "manual_public_observation | manual_csv"
         TEXT created_at "NOT NULL (UTC ISO-8601)"
     }
 
@@ -81,6 +99,7 @@ erDiagram
 | `idx_pages_status_code` | `pages` | `status_code` | HTTP error monitoring |
 | `idx_pages_crawl_url` | `pages` | `(crawl_id, url)` (UNIQUE) | Prevent duplicate page URLs within one crawl run |
 | `idx_ig_brand_date` | `instagram_snapshots` | `(brand_id, snapshot_date)` | Fast retrieval of latest Instagram snapshots per brand |
+| `idx_ig_posts_brand_date` | `instagram_posts` | `(brand_id, post_date)` | Fast retrieval of manually recorded or imported Instagram posts |
 
 ## Constraints & Integrity Rules
 - `brands.name` is `UNIQUE NOT NULL`.

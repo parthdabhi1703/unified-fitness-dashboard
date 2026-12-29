@@ -147,3 +147,45 @@ def brand_completeness_chart(comparison_df: pd.DataFrame):
         range_y=[0, 100],
         title="Metadata & Heading Completeness by Brand (%)",
     )
+
+
+def instagram_follower_trend_chart(snap_df: pd.DataFrame):
+    """Line chart tracking stored Instagram follower counts over time by brand and source."""
+    temp = snap_df.dropna(subset=["followers"]).copy()
+    temp["snapshot_dt"] = pd.to_datetime(temp["snapshot_date"], errors="coerce")
+    temp = temp.sort_values("snapshot_dt")
+    return px.line(
+        temp,
+        x="snapshot_dt",
+        y="followers",
+        color="brand",
+        markers=True,
+        hover_data=["source_label", "following", "posts_count"],
+        title="Instagram Follower History (by Recorded Source)",
+        labels={
+            "snapshot_dt": "Snapshot Date",
+            "followers": "Followers",
+            "brand": "Brand",
+            "source_label": "Source",
+        },
+    )
+
+
+def instagram_brand_comparison_chart(summary_df: pd.DataFrame):
+    """Bar chart comparing latest recorded followers across brands."""
+    temp = summary_df.dropna(subset=["followers"]).copy()
+    return px.bar(
+        temp,
+        x="brand",
+        y="followers",
+        color="brand",
+        text="followers",
+        hover_data=["source_label", "estimated_engagement_rate"],
+        title="Latest Recorded Followers by Brand",
+        labels={
+            "brand": "Brand",
+            "followers": "Followers",
+            "source_label": "Source",
+        },
+    )
+

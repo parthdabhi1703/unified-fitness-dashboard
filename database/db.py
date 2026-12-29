@@ -90,6 +90,17 @@ def _apply_migrations(connection: sqlite3.Connection) -> None:
             "ALTER TABLE crawl_runs ADD COLUMN finished_at TEXT"
         )
 
+    ig_cols = _existing_columns(connection, "instagram_snapshots")
+    if ig_cols:
+        if "username" not in ig_cols:
+            connection.execute("ALTER TABLE instagram_snapshots ADD COLUMN username TEXT")
+        if "profile_category" not in ig_cols:
+            connection.execute("ALTER TABLE instagram_snapshots ADD COLUMN profile_category TEXT")
+        if "bio" not in ig_cols:
+            connection.execute("ALTER TABLE instagram_snapshots ADD COLUMN bio TEXT")
+        if "profile_url" not in ig_cols:
+            connection.execute("ALTER TABLE instagram_snapshots ADD COLUMN profile_url TEXT")
+
 
 def init_db(db_path: Path | str | None = None) -> None:
     """Initialize database schema, indexes, and additive migrations safely."""
@@ -167,9 +178,13 @@ def init_db(db_path: Path | str | None = None) -> None:
             brand_id INTEGER NOT NULL,
             snapshot_date TEXT NOT NULL,
             source TEXT NOT NULL DEFAULT 'manual_csv',
+            username TEXT,
             followers INTEGER,
             following INTEGER,
             posts_count INTEGER,
+            profile_category TEXT,
+            bio TEXT,
+            profile_url TEXT,
             avg_likes REAL,
             avg_comments REAL,
             engagement_rate REAL,
@@ -184,6 +199,26 @@ def init_db(db_path: Path | str | None = None) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_ig_brand_date
             ON instagram_snapshots(brand_id, snapshot_date);
+
+        CREATE TABLE IF NOT EXISTS instagram_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            brand_id INTEGER NOT NULL,
+            post_url TEXT NOT NULL,
+            post_date TEXT,
+            post_type TEXT,
+            likes INTEGER,
+            comments INTEGER,
+            caption TEXT,
+            source TEXT NOT NULL DEFAULT 'manual_public_observation',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (brand_id)
+                REFERENCES brands(id)
+                ON DELETE RESTRICT,
+            UNIQUE (brand_id, post_url, source)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ig_posts_brand_date
+            ON instagram_posts(brand_id, post_date);
         """)
 
         _apply_migrations(connection)
@@ -670,7 +705,7 @@ def save_instagram_snapshot(
     snapshot: dict[str, Any],
     db_path: Path | str | None = None,
 ) -> int:
-    """Upsert a compliant Instagram snapshot (Meta Graph API or manual CSV)."""
+    """Upsert a compliant Instagram snapshot (Meta Graph API, manual observation, or CSV)."""
     connection = get_connection(db_path)
 
     try:
@@ -687,9 +722,13 @@ def save_instagram_snapshot(
                 brand_id,
                 snapshot_date,
                 source,
+                username,
                 followers,
                 following,
                 posts_count,
+                profile_category,
+                bio,
+                profile_url,
                 avg_likes,
                 avg_comments,
                 engagement_rate,
@@ -697,12 +736,16 @@ def save_instagram_snapshot(
                 notes,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(brand_id, snapshot_date, source)
             DO UPDATE SET
+                username = COALESCE(excluded.username, instagram_snapshots.username),
                 followers = excluded.followers,
                 following = excluded.following,
                 posts_count = excluded.posts_count,
+                profile_category = COALESCE(excluded.profile_category, instagram_snapshots.profile_category),
+                bio = COALESCE(excluded.bio, instagram_snapshots.bio),
+                profile_url = COALESCE(excluded.profile_url, instagram_snapshots.profile_url),
                 avg_likes = excluded.avg_likes,
                 avg_comments = excluded.avg_comments,
                 engagement_rate = excluded.engagement_rate,
@@ -712,9 +755,13 @@ def save_instagram_snapshot(
             brand["id"],
             snapshot["snapshot_date"],
             snapshot.get("source", "manual_csv"),
+            snapshot.get("username"),
             snapshot.get("followers"),
             snapshot.get("following"),
             snapshot.get("posts_count"),
+            snapshot.get("profile_category"),
+            snapshot.get("bio"),
+            snapshot.get("profile_url"),
             snapshot.get("avg_likes"),
             snapshot.get("avg_comments"),
             snapshot.get("engagement_rate"),
@@ -746,9 +793,13 @@ def get_instagram_snapshots(
                 b.name AS brand,
                 s.snapshot_date,
                 s.source,
+                s.username,
                 s.followers,
                 s.following,
                 s.posts_count,
+                s.profile_category,
+                s.bio,
+                s.profile_url,
                 s.avg_likes,
                 s.avg_comments,
                 s.engagement_rate,
@@ -772,6 +823,101 @@ def get_instagram_snapshots(
         connection.close()
 
 
+def save_instagram_post(
+    brand_name: str,
+    post: dict[str, Any],
+    db_path: Path | str | None = None,
+) -> int:
+    """Upsert a manually observed or CSV-imported Instagram post record."""
+    connection = get_connection(db_path)
+
+    try:
+        brand = connection.execute(
+            "SELECT id FROM brands WHERE name = ?",
+            (brand_name,),
+        ).fetchone()
+        if not brand:
+            raise ValueError(f"Brand not found: {brand_name}")
+
+        now = datetime.now(timezone.utc).isoformat()
+        cursor = connection.execute("""
+            INSERT INTO instagram_posts (
+                brand_id,
+                post_url,
+                post_date,
+                post_type,
+                likes,
+                comments,
+                caption,
+                source,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(brand_id, post_url, source)
+            DO UPDATE SET
+                post_date = excluded.post_date,
+                post_type = excluded.post_type,
+                likes = excluded.likes,
+                comments = excluded.comments,
+                caption = excluded.caption
+        """, (
+            brand["id"],
+            post["post_url"],
+            post.get("post_date"),
+            post.get("post_type"),
+            post.get("likes"),
+            post.get("comments"),
+            post.get("caption", ""),
+            post.get("source", "manual_public_observation"),
+            now,
+        ))
+        connection.commit()
+        return int(cursor.lastrowid)
+    except sqlite3.Error:
+        connection.rollback()
+        logger.exception("Failed to save Instagram post for %s.", brand_name)
+        raise
+    finally:
+        connection.close()
+
+
+def get_instagram_posts(
+    brand_name: str | None = None,
+    db_path: Path | str | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve stored Instagram post observations ordered by date descending."""
+    connection = get_connection(db_path)
+
+    try:
+        query = """
+            SELECT
+                p.id,
+                b.name AS brand,
+                p.post_url,
+                p.post_date,
+                p.post_type,
+                p.likes,
+                p.comments,
+                p.caption,
+                p.source,
+                p.created_at
+            FROM instagram_posts p
+            JOIN brands b ON b.id = p.brand_id
+        """
+        params: tuple[Any, ...] = ()
+        if brand_name:
+            query += " WHERE b.name = ?"
+            params = (brand_name,)
+        query += " ORDER BY p.post_date DESC, p.id DESC"
+        rows = connection.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        logger.exception("Failed to fetch Instagram posts.")
+        raise
+    finally:
+        connection.close()
+
+
 def get_database_summary(db_path: Path | str | None = None) -> dict[str, Any]:
     """Return aggregate row counts and last crawl timestamp for the database."""
     connection = get_connection(db_path)
@@ -783,6 +929,9 @@ def get_database_summary(db_path: Path | str | None = None) -> dict[str, Any]:
         ig_snapshots = connection.execute(
             "SELECT COUNT(*) FROM instagram_snapshots"
         ).fetchone()[0]
+        ig_posts = connection.execute(
+            "SELECT COUNT(*) FROM instagram_posts"
+        ).fetchone()[0]
         last_crawl = connection.execute(
             "SELECT MAX(started_at) FROM crawl_runs"
         ).fetchone()[0]
@@ -792,6 +941,7 @@ def get_database_summary(db_path: Path | str | None = None) -> dict[str, Any]:
             "crawl_runs": crawls,
             "page_records": pages,
             "instagram_snapshots": ig_snapshots,
+            "instagram_posts": ig_posts,
             "last_crawl_at": last_crawl,
         }
     except sqlite3.Error:

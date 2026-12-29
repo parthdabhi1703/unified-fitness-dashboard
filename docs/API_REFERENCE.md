@@ -35,6 +35,8 @@ All functions accept an optional `db_path: Path | str | None = None` for isolate
 - `get_latest_pages_all_brands(brand_name=None, db_path=None) -> list[dict]`
 - `save_instagram_snapshot(brand_name, snapshot, db_path=None) -> int`
 - `get_instagram_snapshots(brand_name=None, db_path=None) -> list[dict]`
+- `save_instagram_post(brand_name, post, db_path=None) -> int`
+- `get_instagram_posts(brand_name=None, db_path=None) -> list[dict]`
 - `get_database_summary(db_path=None) -> dict`
 
 ## `analytics/metrics.py`
@@ -52,6 +54,8 @@ All functions accept an optional `db_path: Path | str | None = None` for isolate
 - `generate_recommendations(latest_pages) -> list[dict]`
 
 ## `analytics/reports.py`
+- `sanitize_sheet_name(raw_name, existing_names) -> str`
+- `sanitize_dataframe_for_excel(df) -> pd.DataFrame`
 - `generate_csv_bytes(df) -> bytes`
 - `excel_export_available() -> bool`
 - `generate_excel_bytes(sheets: dict[str, pd.DataFrame]) -> bytes`
@@ -60,8 +64,21 @@ All functions accept an optional `db_path: Path | str | None = None` for isolate
 - `generate_pdf_report_bytes(kpis, comparison_df, recommendations, brand_filter=None) -> bytes`
 
 ## `collectors/instagram_collector.py`
+- `SOURCE_LABELS: dict[str, str]`
+- `format_source_label(source) -> str`
 - `get_meta_api_status() -> dict`
 - `fetch_meta_graph_profile(ig_user_id, access_token=None) -> dict`
 - `compute_engagement_rate(avg_likes, avg_comments, followers) -> float | None`
+- `compute_follower_growth(snapshots) -> dict`
+- `summarize_instagram_brand(brand_name, snapshots, posts=None) -> dict`
+- `validate_snapshot_date(raw_date, field_name="snapshot_date") -> str`
+- `validate_non_negative_int(value, field_name) -> int | None`
+- `validate_non_negative_float(value, field_name) -> float | None`
+- `validate_http_url(raw_url, field_name="url", required=False) -> str | None`
+- `build_manual_snapshot(...) -> dict`
+- `build_manual_post(...) -> dict`
+- `parse_instagram_csv_with_report(csv_content, brand_name) -> tuple[list[dict], dict]`
 - `parse_instagram_csv(csv_content, brand_name) -> list[dict]`
+- `parse_instagram_posts_csv(csv_content, brand_name) -> tuple[list[dict], dict]`
 - `get_csv_template() -> bytes`
+- `get_posts_csv_template() -> bytes`

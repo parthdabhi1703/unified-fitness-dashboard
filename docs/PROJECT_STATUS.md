@@ -6,7 +6,7 @@
 | Stage 2 | Website Crawler & SEO Intelligence | **Completed & Verified** | Fixed Playwright cleanup, redirect dedup, duplicate H1 issue; transparent rubric & severity split. |
 | Stage 3 | Database Integration | **Completed & Verified** | Additive migrations, unique `(crawl_id, url)` index, WAL mode, `instagram_snapshots`, `db_path` testability. |
 | Stage 4 | Advanced Analytics | **Completed & Verified** | Metrics, brand comparison, historical trends, previous-vs-latest deltas, prioritized recommendations, filters, Plotly charts. |
-| Stage 5 | Reporting, Instagram Intelligence & Deployment | **Completed & Verified** | CSV/Excel/PDF exports, compliant Meta Graph API + CSV Instagram collector, `.env.example`, `.streamlit/config.toml`, `.gitignore`. |
+| Stage 5 | Reporting, Instagram Intelligence & Deployment | **Completed & Audited** | Fixed tz-aware Excel export crash, added full Excel sanitizer, individual brand CSVs, manual Instagram public-profile & post monitoring, strict CSV validation, compliant Meta API + `.streamlit/secrets.toml.example`. |
 
 ## Verification Checklist
 - [x] Fix `name 'pages' is not defined` bug in `app.py`

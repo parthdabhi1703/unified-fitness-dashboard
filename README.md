@@ -15,7 +15,7 @@ Python · Streamlit · Requests · BeautifulSoup4 · lxml · Playwright (optiona
 - **Stage 2 — Hybrid Website Crawler & SEO Intelligence**: `robots.txt` compliance, XML sitemap discovery, `www`/non-`www` normalization, duplicate prevention, Playwright fallback, transparent 0–100 on-page SEO heuristic rubric with critical vs. warning separation.
 - **Stage 3 — SQLite Database Integration**: Atomic transactions, foreign keys, WAL mode, additive migrations, unique `(crawl_id, url)` enforcement, full crawl history preservation.
 - **Stage 4 — Advanced Analytics**: Overall KPIs, SEO issue breakdowns, content-length tiers, internal link analysis, HTTP status monitoring, historical score trends, previous-vs-latest page comparisons, cross-brand scorecard, prioritized recommendations, and interactive filters.
-- **Stage 5 — Reporting, Instagram & Deployment**: CSV, Excel (`.xlsx` via `openpyxl`), and PDF executive summary exports; compliant Instagram collector (official Meta Graph API + manual CSV import); `.env.example`, `.streamlit/config.toml`, and `.gitignore`.
+- **Stage 5 — Reporting, Instagram & Deployment**: CSV exports (combined + per-brand), multi-sheet Excel (`.xlsx` via `openpyxl` with tz-aware datetime & cell sanitization), zero-dependency PDF executive summary export; compliant Instagram module (manual public-profile & post observations, strictly validated CSV imports for snapshots & posts, official Meta Graph API — zero unauthorized scraping); Google OAuth + email allowlist gate; `.env.example`, `.streamlit/config.toml`, `.streamlit/secrets.toml.example`, and `.gitignore`.
 
 ## Quick Start
 ```bash
@@ -35,6 +35,7 @@ Full technical documentation lives in [`docs/`](docs/README.md):
 - [API Reference](docs/API_REFERENCE.md)
 - [Installation Guide](docs/INSTALLATION_GUIDE.md)
 - [Testing Guide](docs/TESTING_GUIDE.md)
+- [Authentication (Google OAuth)](docs/AUTHENTICATION.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Project Status](docs/PROJECT_STATUS.md)
 
