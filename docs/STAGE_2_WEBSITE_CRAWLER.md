@@ -60,8 +60,19 @@ A failed page crawl (`rendering_type == "Failed"`) also logs a critical issue (`
 - Playwright rendered the Meera Ayurveda homepage and extracted 1 H1 and approximately 1,266 words.
 - Sitemap discovery previously found 4 STHIROOT URLs, 12 Meera Ayurveda URLs, and 9 Bellyvam URLs.
 
+## Streamlit Cloud Deployment Configuration
+- **`packages.txt` (repo root):** Installs `chromium` and `fonts-liberation` via `apt-get` (compatible with both Debian Bookworm and Debian Trixie — avoids fragile `libasound2` vs. `libasound2t64` mismatches and provides `/usr/bin/chromium` + all required shared libraries).
+- **`requirements.txt`:** Requires `playwright>=1.45,<2.0`.
+- **Smart Chromium Launch (`launch_playwright_browser()`):** Tries (1) `PLAYWRIGHT_EXECUTABLE_PATH`, (2) Playwright's bundled Chromium, (3) system Chromium installed via `packages.txt` (`/usr/bin/chromium`, etc.), using container-safe args (`--no-sandbox`, `--disable-setuid-sandbox`, `--disable-dev-shm-usage`, `--disable-gpu`).
+- **Diagnostics & Recovery:** Authorized users can run **Website Analytics → Playwright & Deployment Diagnostics** (5-step check against one homepage respecting `robots.txt`), or click **Install Playwright Chromium** if bundled Chromium is missing. Opt-in `PLAYWRIGHT_AUTO_INSTALL=true` enables automatic runtime install on ephemeral hosts.
+
+## Structured Diagnostic Logs & Quality Protection
+- Emits `[CRAWL START]`, `[REQUESTS SUCCESS]`, `[REQUESTS EXTRACTION]`, `[PLAYWRIGHT TRIGGERED]`, `[PLAYWRIGHT LAUNCH]`, `[PLAYWRIGHT NAVIGATION]`, `[PLAYWRIGHT EXTRACTION]`, `[PLAYWRIGHT SUCCESS]`, `[PLAYWRIGHT FAILURE]`, `[FINAL EXTRACTION]`, and `[CRAWL COMPLETE]`.
+- `select_better_extraction()` compares completeness (HTTP 200, meaningful body, H1, title, word count, total links) and never labels a page `Playwright` unless Playwright genuinely succeeded.
+- `evaluate_crawl_quality()` flags degraded Requests-only regressions as `status = 'degraded'` while preserving historical records; `get_latest_crawl()` and `get_latest_pages_all_brands()` default to the latest valid (`completed`/`partial`) run so incomplete crawls never silently overwrite good Playwright data.
+
 ## Limitations
 - Does not parse JavaScript-generated sitemaps or execute arbitrary click interactions.
 - Only fetches `/sitemap.xml` unless referenced from a sitemap index (does not currently parse `Sitemap:` directives inside `robots.txt`).
-- Playwright fallback requires `playwright` and Chromium installed (`playwright install chromium`).
+- Playwright rendering requires either system `chromium` (`packages.txt`) or Playwright's managed Chromium (`playwright install chromium`).
 - Sites returning `401`/`403` or failing `robots.txt` fetch are skipped conservatively.

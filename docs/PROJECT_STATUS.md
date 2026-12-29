@@ -3,7 +3,7 @@
 | Stage | Name | Status | Notes |
 | --- | --- | --- | --- |
 | Stage 1 | Foundation & Dashboard | **Completed & Verified** | Fixed `pages` bug, Reports indentation, Overview filter, structured logging. |
-| Stage 2 | Website Crawler & SEO Intelligence | **Completed & Verified** | Fixed Playwright cleanup, redirect dedup, duplicate H1 issue; transparent rubric & severity split. |
+| Stage 2 | Website Crawler & SEO Intelligence | **Completed & Hardened** | Added `packages.txt` (`chromium`, `fonts-liberation`), container-safe Chromium fallback, 5-step diagnostics panel, structured `[PLAYWRIGHT *]` logging, completeness extraction comparator, and degraded-run quality guard. |
 | Stage 3 | Database Integration | **Completed & Verified** | Additive migrations, unique `(crawl_id, url)` index, WAL mode, `instagram_snapshots`, `db_path` testability. |
 | Stage 4 | Advanced Analytics | **Completed & Verified** | Metrics, brand comparison, historical trends, previous-vs-latest deltas, prioritized recommendations, filters, Plotly charts. |
 | Stage 5 | Reporting, Instagram Intelligence & Deployment | **Completed & Audited** | Fixed tz-aware Excel export crash, added full Excel sanitizer, individual brand CSVs, manual Instagram public-profile & post monitoring, strict CSV validation, compliant Meta API + `.streamlit/secrets.toml.example`. |

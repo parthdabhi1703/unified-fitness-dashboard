@@ -31,3 +31,11 @@
 ## 8. Instagram CSV import rejected
 - **Cause:** Invalid date format (must be strict `YYYY-MM-DD`), negative followers/likes/comments, missing `snapshot_date` / `post_url`, or invalid URL scheme.
 - **Resolution:** Download the exact template from **Instagram Analytics → Import CSV** and correct the flagged row number shown in the error banner.
+
+## 9. Deployed Crawl Returns `Requests` Only (0–4 Words, H1=None, Low SEO Scores)
+- **Cause:** Streamlit Community Cloud installs `playwright` from `requirements.txt` but does NOT automatically install the Chromium binary or OS shared libraries. Previously, `packages.txt` was missing, launch failures were logged only to server logs, and `get_latest_crawl()` let degraded Requests-only runs replace healthy Playwright runs.
+- **Resolution:**
+  1. Ensure root `packages.txt` (`chromium`, `fonts-liberation`) and `requirements.txt` (`playwright>=1.45,<2.0`) are committed and redeploy/reboot Streamlit Community Cloud.
+  2. Open **Website Analytics → Playwright & Deployment Diagnostics** and click **Run Playwright Diagnostics** to verify all 5 checks pass.
+  3. If system Chromium cannot be used on your host, click **Install Playwright Chromium** in Diagnostics (or set `PLAYWRIGHT_AUTO_INSTALL=true` in deployment Secrets/env).
+  4. Historical valid Playwright crawls are now protected from being overwritten by degraded Requests-only attempts.

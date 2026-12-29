@@ -89,6 +89,22 @@ def _apply_migrations(connection: sqlite3.Connection) -> None:
         connection.execute(
             "ALTER TABLE crawl_runs ADD COLUMN finished_at TEXT"
         )
+    if "valid_pages" not in crawl_cols:
+        connection.execute(
+            "ALTER TABLE crawl_runs ADD COLUMN valid_pages INTEGER DEFAULT 0"
+        )
+    if "playwright_pages" not in crawl_cols:
+        connection.execute(
+            "ALTER TABLE crawl_runs ADD COLUMN playwright_pages INTEGER DEFAULT 0"
+        )
+    if "degraded_pages" not in crawl_cols:
+        connection.execute(
+            "ALTER TABLE crawl_runs ADD COLUMN degraded_pages INTEGER DEFAULT 0"
+        )
+    if "diagnostics_json" not in crawl_cols:
+        connection.execute(
+            "ALTER TABLE crawl_runs ADD COLUMN diagnostics_json TEXT"
+        )
 
     ig_cols = _existing_columns(connection, "instagram_snapshots")
     if ig_cols:
@@ -122,8 +138,12 @@ def init_db(db_path: Path | str | None = None) -> None:
             started_at TEXT NOT NULL,
             finished_at TEXT,
             total_pages INTEGER DEFAULT 0,
+            valid_pages INTEGER DEFAULT 0,
+            playwright_pages INTEGER DEFAULT 0,
+            degraded_pages INTEGER DEFAULT 0,
             average_score REAL DEFAULT 0,
             status TEXT DEFAULT 'completed',
+            diagnostics_json TEXT,
             FOREIGN KEY (brand_id)
                 REFERENCES brands(id)
                 ON DELETE RESTRICT
@@ -318,12 +338,126 @@ def _deduplicate_pages_for_run(pages: list[dict[str, Any]]) -> list[dict[str, An
     return list(by_url.values())
 
 
+def evaluate_crawl_quality(
+    pages: list[dict[str, Any]],
+    diagnostics: dict[str, Any] | None = None,
+    previous_valid_pages: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Validate crawl extraction quality without discarding legitimate content changes."""
+    total = len(pages)
+    if total == 0:
+        return {
+            "status": "failed",
+            "valid_pages": 0,
+            "playwright_pages": 0,
+            "degraded_pages": 0,
+            "failed_pages": 0,
+            "quality_reasons": ["No pages returned by crawler."],
+        }
+
+    failed_pages = sum(1 for p in pages if p.get("rendering_type") == "Failed")
+    playwright_pages = sum(1 for p in pages if p.get("rendering_type") == "Playwright")
+    fetched_pages = [p for p in pages if p.get("rendering_type") != "Failed"]
+
+    if not fetched_pages:
+        return {
+            "status": "failed",
+            "valid_pages": 0,
+            "playwright_pages": 0,
+            "degraded_pages": 0,
+            "failed_pages": failed_pages,
+            "quality_reasons": ["All page requests failed."],
+        }
+
+    prev_by_url = {
+        str(p.get("url") or ""): p
+        for p in (previous_valid_pages or [])
+        if p.get("url")
+    }
+    pw_failures = int((diagnostics or {}).get("playwright_failure_count") or 0)
+    degraded_pages = 0
+    quality_reasons: list[str] = []
+
+    for page in fetched_pages:
+        words = int(page.get("word_count") or 0)
+        h1_count = int(page.get("h1_count") or 0)
+        internal_links = int(page.get("internal_links") or 0)
+        is_shell = words < 20 and h1_count == 0 and internal_links == 0
+        prev = prev_by_url.get(str(page.get("url") or ""))
+        regressed_from_rich = (
+            prev is not None
+            and int(prev.get("word_count") or 0) >= 150
+            and int(prev.get("h1_count") or 0) > 0
+            and words < 50
+            and h1_count == 0
+            and page.get("rendering_type") != "Playwright"
+        )
+        if is_shell or regressed_from_rich:
+            degraded_pages += 1
+
+    all_shells = all(
+        int(p.get("word_count") or 0) < 20
+        and int(p.get("h1_count") or 0) == 0
+        and int(p.get("internal_links") or 0) == 0
+        for p in fetched_pages
+    )
+
+    severe_js_regression = False
+    if previous_valid_pages and playwright_pages == 0:
+        prev_words = sum(int(p.get("word_count") or 0) for p in previous_valid_pages) / len(previous_valid_pages)
+        prev_h1_rate = sum(1 for p in previous_valid_pages if int(p.get("h1_count") or 0) > 0) / len(previous_valid_pages)
+        curr_words = sum(int(p.get("word_count") or 0) for p in fetched_pages) / len(fetched_pages)
+        curr_h1_rate = sum(1 for p in fetched_pages if int(p.get("h1_count") or 0) > 0) / len(fetched_pages)
+
+        if (
+            prev_words >= 150
+            and prev_h1_rate >= 0.5
+            and curr_words < (prev_words * 0.25)
+            and curr_h1_rate < (prev_h1_rate * 0.5)
+        ):
+            severe_js_regression = True
+            quality_reasons.append(
+                f"Severe JS rendering regression vs. previous valid crawl "
+                f"(avg words {prev_words:.1f} -> {curr_words:.1f}, "
+                f"H1 rate {prev_h1_rate * 100:.0f}% -> {curr_h1_rate * 100:.0f}%, Playwright pages=0)."
+            )
+
+    if all_shells:
+        quality_reasons.append(
+            "All fetched pages returned near-empty HTML shells (<20 words, no H1, no internal links)."
+        )
+    if pw_failures > 0 and playwright_pages == 0:
+        quality_reasons.append(
+            f"Playwright failed {pw_failures} time(s) with 0 pages rendered via Chromium."
+        )
+    elif pw_failures > 0:
+        quality_reasons.append(f"Playwright failed on {pw_failures} page attempt(s).")
+
+    if all_shells or severe_js_regression or (pw_failures > 0 and playwright_pages == 0 and degraded_pages >= max(1, len(fetched_pages) // 2)):
+        status = "degraded"
+    elif failed_pages > 0 or degraded_pages > 0:
+        status = "partial"
+    else:
+        status = "completed"
+
+    valid_pages = max(0, total - failed_pages - degraded_pages)
+    return {
+        "status": status,
+        "valid_pages": valid_pages,
+        "playwright_pages": playwright_pages,
+        "degraded_pages": degraded_pages,
+        "failed_pages": failed_pages,
+        "quality_reasons": quality_reasons,
+    }
+
+
 def save_crawl_results(
     brand_name: str,
     analysis: dict[str, Any],
     db_path: Path | str | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> int:
-    """Persist a completed crawl run and its deduplicated pages atomically."""
+    """Persist a crawl run and its deduplicated pages atomically with quality metadata."""
     if not isinstance(analysis, dict):
         raise ValueError("analysis must be a dictionary returned by analyze_website().")
 
@@ -343,15 +477,35 @@ def save_crawl_results(
         raw_pages = analysis.get("audited_pages", []) or []
         pages = _deduplicate_pages_for_run(raw_pages)
 
-        failed_count = sum(1 for p in pages if p.get("rendering_type") == "Failed")
-        if not pages:
-            status = "failed"
-        elif failed_count == len(pages):
-            status = "failed"
-        elif failed_count > 0:
-            status = "partial"
-        else:
-            status = "completed"
+        # Fetch previous valid run (if any) to detect JS-rendering regressions honestly
+        prev_valid_run = connection.execute("""
+            SELECT id
+            FROM crawl_runs
+            WHERE brand_id = ? AND status IN ('completed', 'partial')
+            ORDER BY id DESC
+            LIMIT 1
+        """, (brand["id"],)).fetchone()
+
+        previous_valid_pages: list[dict[str, Any]] = []
+        if prev_valid_run:
+            prev_rows = connection.execute(
+                "SELECT url, word_count, h1_count, rendering_type FROM pages WHERE crawl_id = ?",
+                (prev_valid_run["id"],),
+            ).fetchall()
+            previous_valid_pages = [dict(r) for r in prev_rows]
+
+        quality = evaluate_crawl_quality(
+            pages,
+            diagnostics=diagnostics,
+            previous_valid_pages=previous_valid_pages,
+        )
+        status = quality["status"]
+
+        merged_diagnostics = dict(diagnostics or {})
+        merged_diagnostics["quality_reasons"] = quality["quality_reasons"]
+        merged_diagnostics["valid_pages"] = quality["valid_pages"]
+        merged_diagnostics["degraded_pages"] = quality["degraded_pages"]
+        merged_diagnostics["playwright_pages"] = quality["playwright_pages"]
 
         avg_score = (
             round(sum(float(p.get("seo_score") or 0) for p in pages) / len(pages), 2)
@@ -367,17 +521,25 @@ def save_crawl_results(
                 started_at,
                 finished_at,
                 total_pages,
+                valid_pages,
+                playwright_pages,
+                degraded_pages,
                 average_score,
-                status
+                status,
+                diagnostics_json
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             brand["id"],
             now,
             now,
             len(pages),
+            quality["valid_pages"],
+            quality["playwright_pages"],
+            quality["degraded_pages"],
             avg_score,
             status,
+            json.dumps(merged_diagnostics, ensure_ascii=False),
         ))
 
         crawl_id = int(cursor.lastrowid)
@@ -477,28 +639,62 @@ def _row_to_page_dict(row: sqlite3.Row) -> dict[str, Any]:
     return page
 
 
+def _crawl_row_to_dict(crawl: sqlite3.Row, rows: list[sqlite3.Row]) -> dict[str, Any]:
+    audited_pages = [_row_to_page_dict(row) for row in rows]
+    pw_count = sum(1 for p in audited_pages if p.get("rendering_type") == "Playwright")
+    return {
+        "crawl_id": crawl["id"],
+        "started_at": crawl["started_at"],
+        "finished_at": crawl["finished_at"],
+        "total_pages": crawl["total_pages"],
+        "valid_pages": crawl["valid_pages"] if "valid_pages" in crawl.keys() and crawl["valid_pages"] else crawl["total_pages"],
+        "playwright_pages": crawl["playwright_pages"] if "playwright_pages" in crawl.keys() and crawl["playwright_pages"] else pw_count,
+        "degraded_pages": crawl["degraded_pages"] if "degraded_pages" in crawl.keys() else 0,
+        "average_score": crawl["average_score"],
+        "status": crawl["status"],
+        "diagnostics": _safe_json_loads(
+            crawl["diagnostics_json"] if "diagnostics_json" in crawl.keys() else None,
+            {},
+        ),
+        "audited_pages": audited_pages,
+    }
+
+
 def get_latest_crawl(
     brand_name: str,
     db_path: Path | str | None = None,
+    include_degraded: bool = False,
 ) -> dict[str, Any] | None:
-    """Retrieve the most recent crawl run and its audited pages for ``brand_name``."""
+    """Retrieve the latest valid crawl run for ``brand_name``.
+
+    When ``include_degraded=False`` (default), prefers the most recent run with
+    ``status IN ('completed', 'partial')`` so degraded/failed attempts never silently
+    replace healthy historical crawl data. Falls back to the newest attempt only if
+    no valid run exists yet.
+    """
     connection = get_connection(db_path)
 
     try:
-        crawl = connection.execute("""
-            SELECT
-                cr.id,
-                cr.started_at,
-                cr.finished_at,
-                cr.total_pages,
-                cr.average_score,
-                cr.status
-            FROM crawl_runs cr
-            JOIN brands b ON b.id = cr.brand_id
-            WHERE b.name = ?
-            ORDER BY cr.id DESC
-            LIMIT 1
-        """, (brand_name,)).fetchone()
+        crawl = None
+        if not include_degraded:
+            crawl = connection.execute("""
+                SELECT cr.*
+                FROM crawl_runs cr
+                JOIN brands b ON b.id = cr.brand_id
+                WHERE b.name = ? AND cr.status IN ('completed', 'partial')
+                ORDER BY cr.id DESC
+                LIMIT 1
+            """, (brand_name,)).fetchone()
+
+        if not crawl:
+            crawl = connection.execute("""
+                SELECT cr.*
+                FROM crawl_runs cr
+                JOIN brands b ON b.id = cr.brand_id
+                WHERE b.name = ?
+                ORDER BY cr.id DESC
+                LIMIT 1
+            """, (brand_name,)).fetchone()
 
         if not crawl:
             return None
@@ -510,22 +706,20 @@ def get_latest_crawl(
             ORDER BY id
         """, (crawl["id"],)).fetchall()
 
-        audited_pages = [_row_to_page_dict(row) for row in rows]
-
-        return {
-            "crawl_id": crawl["id"],
-            "started_at": crawl["started_at"],
-            "finished_at": crawl["finished_at"],
-            "total_pages": crawl["total_pages"],
-            "average_score": crawl["average_score"],
-            "status": crawl["status"],
-            "audited_pages": audited_pages,
-        }
+        return _crawl_row_to_dict(crawl, rows)
     except sqlite3.Error:
         logger.exception("Failed to load latest crawl for %s.", brand_name)
         raise
     finally:
         connection.close()
+
+
+def get_latest_crawl_attempt(
+    brand_name: str,
+    db_path: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """Retrieve the absolute newest crawl attempt regardless of quality status."""
+    return get_latest_crawl(brand_name, db_path=db_path, include_degraded=True)
 
 
 def get_crawl_by_id(
@@ -579,7 +773,7 @@ def get_crawl_history(
     brand_name: str | None = None,
     db_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Retrieve crawl run history ordered newest-first."""
+    """Retrieve crawl run history ordered newest-first with rendering diagnostics."""
     connection = get_connection(db_path)
 
     try:
@@ -589,8 +783,16 @@ def get_crawl_history(
                 b.name AS brand,
                 cr.started_at,
                 cr.total_pages,
+                cr.valid_pages,
+                cr.playwright_pages,
+                cr.degraded_pages,
                 cr.average_score,
-                cr.status
+                cr.status,
+                (
+                    SELECT COUNT(*)
+                    FROM pages p
+                    WHERE p.crawl_id = cr.id AND p.rendering_type = 'Playwright'
+                ) AS actual_playwright_pages
             FROM crawl_runs cr
             JOIN brands b ON b.id = cr.brand_id
         """
@@ -601,7 +803,23 @@ def get_crawl_history(
 
         query += " ORDER BY cr.id DESC"
         rows = connection.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
+        history: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            pw_pages = item.pop("actual_playwright_pages", 0) or 0
+            if not item.get("playwright_pages"):
+                item["playwright_pages"] = pw_pages
+            if (
+                not item.get("valid_pages")
+                and item.get("status") == "completed"
+                and (item.get("total_pages") or 0) > 0
+            ):
+                item["valid_pages"] = max(
+                    0,
+                    int(item["total_pages"]) - int(item.get("degraded_pages") or 0),
+                )
+            history.append(item)
+        return history
     except sqlite3.Error:
         logger.exception("Failed to load crawl history.")
         raise
@@ -655,12 +873,42 @@ def get_all_pages_history(
 def get_latest_pages_all_brands(
     brand_name: str | None = None,
     db_path: Path | str | None = None,
+    include_degraded: bool = False,
 ) -> list[dict[str, Any]]:
-    """Return page records from the latest crawl run of each brand."""
+    """Return page records from each brand's latest valid crawl run.
+
+    When ``include_degraded=False`` (default), prefers the latest run with
+    ``status IN ('completed', 'partial')`` per brand and falls back to the newest
+    run only when a brand has no valid crawl yet.
+    """
     connection = get_connection(db_path)
 
     try:
-        query = """
+        if include_degraded:
+            run_subquery = """
+                SELECT MAX(id)
+                FROM crawl_runs
+                GROUP BY brand_id
+            """
+        else:
+            run_subquery = """
+                SELECT COALESCE(
+                    (
+                        SELECT MAX(id)
+                        FROM crawl_runs cr2
+                        WHERE cr2.brand_id = b2.id
+                          AND cr2.status IN ('completed', 'partial')
+                    ),
+                    (
+                        SELECT MAX(id)
+                        FROM crawl_runs cr3
+                        WHERE cr3.brand_id = b2.id
+                    )
+                )
+                FROM brands b2
+            """
+
+        query = f"""
             SELECT
                 p.*,
                 b.name AS brand,
@@ -670,11 +918,7 @@ def get_latest_pages_all_brands(
             FROM pages p
             JOIN crawl_runs cr ON cr.id = p.crawl_id
             JOIN brands b ON b.id = cr.brand_id
-            WHERE cr.id IN (
-                SELECT MAX(id)
-                FROM crawl_runs
-                GROUP BY brand_id
-            )
+            WHERE cr.id IN ({run_subquery})
         """
         params: tuple[Any, ...] = ()
         if brand_name:

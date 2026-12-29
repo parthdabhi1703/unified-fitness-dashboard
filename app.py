@@ -42,7 +42,13 @@ from collectors.instagram_collector import (
     summarize_instagram_brand,
 )
 from collectors.seo_analyzer import analyze_website
-from collectors.website_crawler import crawl_website
+from collectors.website_crawler import (
+    crawl_website_with_diagnostics,
+    find_system_chromium,
+    install_playwright_chromium,
+    is_playwright_installed,
+    run_playwright_diagnostics,
+)
 from components.auth import render_sidebar_auth_controls, require_authentication
 from components.charts import (
     average_score_by_brand_chart,
@@ -56,6 +62,7 @@ from components.charts import (
     issue_breakdown_chart,
     seo_score_distribution_chart,
 )
+from components.instagram_ui import render_universal_instagram_page
 from components.kpi_cards import render_kpi_row
 from config import APP_NAME, APP_VERSION, BRANDS, configure_logging
 from database.db import (
@@ -64,6 +71,7 @@ from database.db import (
     get_instagram_posts,
     get_instagram_snapshots,
     get_latest_crawl,
+    get_latest_crawl_attempt,
     get_latest_pages_all_brands,
     init_db,
     save_crawl_results,
@@ -288,6 +296,25 @@ if nav_page == "Overview":
         (ig_label, ig_latest_followers, None),
     ])
 
+    degraded_alerts = []
+    for brand in brands_to_show:
+        valid = get_latest_crawl(brand)
+        attempt = get_latest_crawl_attempt(brand)
+        if (
+            attempt
+            and attempt.get("status") in ("degraded", "failed")
+            and (not valid or attempt.get("crawl_id") != valid.get("crawl_id"))
+        ):
+            degraded_alerts.append(
+                f"{brand} (Crawl #{attempt['crawl_id']}: {attempt['status']})"
+            )
+    if degraded_alerts:
+        st.warning(
+            "Overview KPIs reflect the latest **valid** crawl per brand. "
+            f"Newer incomplete crawl attempts exist for: {', '.join(degraded_alerts)}. "
+            "Check **Website Analytics → Playwright & Deployment Diagnostics** or **Reports → Crawl History**."
+        )
+
     st.divider()
 
     st.subheader("Brand Profiles")
@@ -336,6 +363,62 @@ elif nav_page == "Website Analytics":
         "the configured maximum page count per website."
     )
 
+    # Surface immediate Playwright availability status (no silent failures)
+    if not is_playwright_installed():
+        st.warning(
+            "Playwright Python package is NOT installed in this environment. "
+            "JavaScript-rendered websites may return incomplete Requests-only content. "
+            "Install via `pip install playwright` and `playwright install chromium`."
+        )
+
+    # Deployment diagnostics expander (protected behind Google OAuth gate)
+    with st.expander("Playwright & Deployment Diagnostics", expanded=False):
+        st.caption(
+            "Runs a safe single-page diagnostic against one brand homepage "
+            "(respects robots.txt; does not expose secrets or crawl all sites)."
+        )
+        diag_brand = st.selectbox(
+            "Diagnostic Target Brand",
+            list(BRANDS.keys()),
+            key="pw_diag_brand",
+        )
+        d_col1, d_col2 = st.columns(2)
+        if d_col1.button("Run Playwright Diagnostics", use_container_width=True):
+            with st.spinner(f"Testing Playwright rendering on {diag_brand} homepage..."):
+                diag_output = run_playwright_diagnostics(BRANDS[diag_brand]["website"])
+                st.session_state["last_pw_diagnostics"] = diag_output
+        if d_col2.button(
+            "Install Playwright Chromium",
+            disabled=not is_playwright_installed(),
+            use_container_width=True,
+        ):
+            with st.spinner("Installing Playwright Chromium binary..."):
+                ok, msg = install_playwright_chromium()
+                if ok:
+                    st.success(msg)
+                else:
+                    st.error(msg)
+
+        sys_chrome = find_system_chromium()
+        st.caption(
+            f"Playwright package: **{'Installed' if is_playwright_installed() else 'Missing'}** | "
+            f"System Chromium: **{sys_chrome or 'Not found'}**"
+        )
+
+        last_diag = st.session_state.get("last_pw_diagnostics")
+        if last_diag:
+            st.dataframe(
+                pd.DataFrame(last_diag["checks"]),
+                use_container_width=True,
+                hide_index=True,
+            )
+            if last_diag.get("all_passed"):
+                st.success(
+                    f"All Playwright checks passed (launch source: {last_diag.get('launch_source')})."
+                )
+            else:
+                st.error("One or more Playwright checks failed. See table above for exact causes.")
+
     if st.button(
         "🚀 Start Website Crawl",
         type="primary",
@@ -345,6 +428,7 @@ elif nav_page == "Website Analytics":
         status = st.empty()
         total = len(brands_to_show)
         succeeded_brands = []
+        degraded_brands = []
         failed_brands = []
 
         for index, (brand, details) in enumerate(brands_to_show.items()):
@@ -352,8 +436,11 @@ elif nav_page == "Website Analytics":
             pages = []
 
             try:
-                # 1. Crawl website and store result in `pages`
-                pages = crawl_website(details["website"])
+                # 1. Crawl website with hybrid Requests + Playwright diagnostics
+                pages, crawl_diag = crawl_website_with_diagnostics(
+                    details["website"],
+                    brand_name=brand,
+                )
 
                 if not pages:
                     warning_message = (
@@ -366,25 +453,58 @@ elif nav_page == "Website Analytics":
                     progress.progress((index + 1) / total)
                     continue
 
+                # Surface Playwright failures explicitly rather than swallowing them
+                if crawl_diag.get("playwright_failure_count", 0) > 0:
+                    first_err = (
+                        crawl_diag["playwright_errors"][0]["error"]
+                        if crawl_diag.get("playwright_errors")
+                        else "Playwright rendering failed (see server logs)."
+                    )
+                    st.warning(
+                        f"{brand}: Playwright failed {crawl_diag['playwright_failure_count']} "
+                        f"time(s) during crawl. Reason: {first_err}"
+                    )
+
                 # 2. Analyze crawled pages
                 analysis = analyze_website(pages)
 
-                # 3. Persist results permanently to SQLite
-                crawl_id = save_crawl_results(brand, analysis)
+                # 3. Persist crawl attempt & quality diagnostics atomically
+                crawl_id = save_crawl_results(
+                    brand,
+                    analysis,
+                    diagnostics=crawl_diag,
+                )
 
-                # 4. Reload persisted snapshot so session state matches DB
-                saved_snapshot = get_latest_crawl(brand)
-                st.session_state.crawl_results[brand] = saved_snapshot or {
+                # 4. Reload latest VALID crawl so degraded runs do not replace good data
+                saved_valid = get_latest_crawl(brand)
+                latest_attempt = get_latest_crawl_attempt(brand)
+                st.session_state.crawl_results[brand] = saved_valid or latest_attempt or {
                     "crawl_id": crawl_id,
                     **analysis,
                 }
 
-                succeeded_brands.append(brand)
+                attempt_status = (latest_attempt or {}).get("status", "completed")
+                if attempt_status in ("degraded", "failed"):
+                    degraded_brands.append(brand)
+                    reasons = "; ".join(
+                        ((latest_attempt or {}).get("diagnostics") or {}).get("quality_reasons", [])
+                    )
+                    st.warning(
+                        f"{brand}: Crawl #{crawl_id} marked **{attempt_status}** "
+                        f"(avg score {analysis['average_score']}/100). "
+                        f"{reasons or 'Incomplete extraction detected.'} "
+                        "Preserved previous valid crawl data for dashboard metrics."
+                    )
+                else:
+                    succeeded_brands.append(brand)
+
                 logger.info(
-                    "[DATABASE] Saved %s | Crawl ID: %s | Pages: %s | Avg Score: %s",
+                    "[DATABASE] Saved %s | Crawl ID: %s | Status: %s | Pages: %s | PW: %s | Avg Score: %s",
                     brand,
                     crawl_id,
+                    attempt_status,
                     analysis["total_pages"],
+                    crawl_diag.get("playwright_success_count", 0),
                     analysis["average_score"],
                 )
 
@@ -395,15 +515,19 @@ elif nav_page == "Website Analytics":
 
             progress.progress((index + 1) / total)
 
-        if succeeded_brands and not failed_brands:
+        if succeeded_brands and not failed_brands and not degraded_brands:
             status.success(
                 f"Website crawling completed for: {', '.join(succeeded_brands)}."
             )
-        elif succeeded_brands and failed_brands:
-            status.warning(
-                f"Completed with errors. Succeeded: {', '.join(succeeded_brands)} | "
-                f"Failed: {', '.join(failed_brands)}."
-            )
+        elif succeeded_brands or degraded_brands:
+            parts = []
+            if succeeded_brands:
+                parts.append(f"Succeeded: {', '.join(succeeded_brands)}")
+            if degraded_brands:
+                parts.append(f"Degraded (previous valid data preserved): {', '.join(degraded_brands)}")
+            if failed_brands:
+                parts.append(f"Failed: {', '.join(failed_brands)}")
+            status.warning(" | ".join(parts))
         else:
             status.error(
                 f"Website crawling failed for: {', '.join(failed_brands)}."
@@ -413,20 +537,45 @@ elif nav_page == "Website Analytics":
 
     for brand in brands_to_show:
         result = get_brand_results(brand)
+        latest_attempt = get_latest_crawl_attempt(brand)
         if not result:
             continue
 
         st.subheader(brand)
 
+        # Explicitly flag if a newer crawl attempt was degraded or failed
+        if (
+            latest_attempt
+            and latest_attempt.get("crawl_id") != result.get("crawl_id")
+            and latest_attempt.get("status") in ("degraded", "failed")
+        ):
+            reasons = "; ".join(
+                (latest_attempt.get("diagnostics") or {}).get("quality_reasons", [])
+            )
+            st.warning(
+                f"Latest crawl attempt (#{latest_attempt['crawl_id']}, "
+                f"{latest_attempt['status']}, avg {latest_attempt['average_score']}/100) "
+                f"was incomplete. Displaying preserved valid crawl #{result['crawl_id']} "
+                f"({result['status']}). {reasons}"
+            )
+
         audited_pages = result.get("audited_pages", [])
-        m1, m2, m3, m4 = st.columns(4)
+        pw_count = sum(1 for item in audited_pages if item.get("rendering_type") == "Playwright")
+        req_count = sum(1 for item in audited_pages if item.get("rendering_type") == "Requests")
+
+        m1, m2, m3, m4, m5 = st.columns(5)
         m1.metric("Pages Crawled", result.get("total_pages", 0))
         m2.metric("Average SEO Score", f"{result.get('average_score', 0)}/100")
-        m3.metric(
+        m3.metric("Playwright / Requests", f"{pw_count} / {req_count}")
+        m4.metric(
             "Pages With Issues",
             sum(bool(item.get("issues")) for item in audited_pages),
         )
-        m4.metric("Last Crawled", format_timestamp(result.get("started_at")))
+        m5.metric("Run Status", str(result.get("status", "completed")).title())
+        st.caption(
+            f"Showing Crawl #{result.get('crawl_id', '--')} · "
+            f"Crawled at {format_timestamp(result.get('started_at'))}"
+        )
 
         if audited_pages:
             df = pd.DataFrame(audited_pages)
@@ -468,339 +617,11 @@ elif nav_page == "Website Analytics":
 
 
 # =====================================================
-# INSTAGRAM ANALYTICS
+# INSTAGRAM ANALYTICS (UNIVERSAL MULTI-PROFILE PLATFORM)
 # =====================================================
 
 elif nav_page == "Instagram Analytics":
-    st.title("📸 Instagram Analytics")
-    st.caption(
-        "Compliant public-profile monitoring using manual observations, "
-        "permitted CSV imports, or the official Meta Instagram Graph API. "
-        "Automated scraping is strictly excluded."
-    )
-
-    api_status = get_meta_api_status()
-    if api_status["configured"]:
-        st.success(api_status["message"])
-    else:
-        st.info(api_status["message"])
-
-    tab_overview, tab_manual, tab_import, tab_api = st.tabs([
-        "Analytics & History",
-        "Record Public Observation",
-        "Import CSV",
-        "Meta Graph API Sync",
-    ])
-
-    with tab_overview:
-        snapshots = get_instagram_snapshots(active_brand_filter)
-        posts = get_instagram_posts(active_brand_filter)
-
-        summaries = [
-            summarize_instagram_brand(brand, snapshots, posts)
-            for brand in brands_to_show.keys()
-        ]
-        summaries_with_data = [s for s in summaries if s["has_data"]]
-
-        if summaries_with_data:
-            primary = summaries_with_data[0]
-            growth_delta = None
-            if primary["follower_growth"] is not None:
-                pct_suffix = (
-                    f" ({primary['follower_growth_pct']:+.2f}%)"
-                    if primary["follower_growth_pct"] is not None
-                    else ""
-                )
-                growth_delta = f"{primary['follower_growth']:+,}{pct_suffix}"
-
-            render_kpi_row([
-                (
-                    f"Followers ({primary['brand']})",
-                    f"{primary['followers']:,}" if primary["followers"] is not None else "Unavailable",
-                    growth_delta,
-                ),
-                (
-                    "Following",
-                    f"{primary['following']:,}" if primary["following"] is not None else "Unavailable",
-                    None,
-                ),
-                (
-                    "Total Posts",
-                    f"{primary['posts_count']:,}" if primary["posts_count"] is not None else "Unavailable",
-                    None,
-                ),
-                (
-                    "Est. Engagement Rate*",
-                    f"{primary['estimated_engagement_rate']}%" if primary["estimated_engagement_rate"] is not None else "Unavailable",
-                    None,
-                ),
-            ])
-            st.caption(
-                "*Estimated public-interaction engagement rate = "
-                "((Average Likes + Average Comments) / Followers) × 100. "
-                "Not an official reach-based Meta metric. "
-                f"Primary KPI source: **{primary['source_label']}**."
-            )
-
-            st.subheader("Instagram Brand Comparison")
-            summary_df = pd.DataFrame(summaries)
-            comp_cols = [
-                col for col in [
-                    "brand",
-                    "source_label",
-                    "snapshot_date",
-                    "followers",
-                    "following",
-                    "posts_count",
-                    "follower_growth",
-                    "follower_growth_pct",
-                    "avg_likes",
-                    "avg_comments",
-                    "estimated_engagement_rate",
-                    "tracked_posts",
-                ]
-                if col in summary_df.columns
-            ]
-            st.dataframe(summary_df[comp_cols], use_container_width=True, hide_index=True)
-
-            if snapshots:
-                snap_df = pd.DataFrame(snapshots)
-                snap_df["source_label"] = snap_df["source"].apply(format_source_label)
-
-                chart_left, chart_right = st.columns(2)
-                with chart_left:
-                    if snap_df["followers"].notna().any():
-                        st.plotly_chart(
-                            instagram_follower_trend_chart(snap_df),
-                            use_container_width=True,
-                        )
-                with chart_right:
-                    if summary_df["followers"].notna().any():
-                        st.plotly_chart(
-                            instagram_brand_comparison_chart(summary_df),
-                            use_container_width=True,
-                        )
-
-                st.subheader("Profile Snapshot History")
-                hist_cols = [
-                    col for col in [
-                        "brand",
-                        "username",
-                        "snapshot_date",
-                        "source_label",
-                        "followers",
-                        "following",
-                        "posts_count",
-                        "profile_category",
-                        "avg_likes",
-                        "avg_comments",
-                        "engagement_rate",
-                        "posts_last_30_days",
-                        "notes",
-                    ]
-                    if col in snap_df.columns
-                ]
-                st.dataframe(snap_df[hist_cols], use_container_width=True, hide_index=True)
-
-            if posts:
-                st.subheader("Tracked Post Performance")
-                posts_df = pd.DataFrame(posts)
-                posts_df["source_label"] = posts_df["source"].apply(format_source_label)
-                post_cols = [
-                    col for col in [
-                        "brand",
-                        "post_date",
-                        "post_type",
-                        "likes",
-                        "comments",
-                        "source_label",
-                        "post_url",
-                        "caption",
-                    ]
-                    if col in posts_df.columns
-                ]
-                st.dataframe(posts_df[post_cols], use_container_width=True, hide_index=True)
-        else:
-            st.warning(
-                "No Instagram snapshot or post data recorded yet. Metrics remain marked as "
-                "Unavailable until you record a public observation, import a CSV, or connect "
-                "the official Meta Graph API."
-            )
-
-        st.divider()
-        st.subheader("Official Profile Links")
-        link_cols = st.columns(len(brands_to_show))
-        for col, (brand, details) in zip(link_cols, brands_to_show.items()):
-            with col:
-                st.write(f"**{brand}**")
-                st.link_button("Open Instagram Profile", details["instagram"])
-
-    with tab_manual:
-        st.write(
-            "Record publicly visible profile metrics observed directly from Instagram. "
-            "Every entry is tagged with source **Manual Public Observation**."
-        )
-        with st.form("manual_ig_snapshot_form"):
-            m_brand = st.selectbox("Brand", list(BRANDS.keys()), key="manual_snap_brand")
-            default_url = BRANDS[m_brand]["instagram"]
-            default_handle = default_url.rstrip("/").split("/")[-1]
-            c1, c2, c3 = st.columns(3)
-            m_username = c1.text_input("Instagram Username", value=default_handle)
-            m_date = c2.date_input("Snapshot Date")
-            m_category = c3.text_input("Profile Category", placeholder="e.g. Health & Wellness")
-
-            c4, c5, c6 = st.columns(3)
-            m_followers = c4.number_input("Followers", min_value=0, step=1, value=0)
-            m_following = c5.number_input("Following", min_value=0, step=1, value=0)
-            m_posts = c6.number_input("Total Posts", min_value=0, step=1, value=0)
-
-            c7, c8, c9 = st.columns(3)
-            m_avg_likes = c7.number_input("Avg Likes (optional)", min_value=0.0, step=1.0, value=0.0)
-            m_avg_comments = c8.number_input("Avg Comments (optional)", min_value=0.0, step=1.0, value=0.0)
-            m_posts_30d = c9.number_input("Posts Last 30 Days (optional)", min_value=0, step=1, value=0)
-
-            m_url = st.text_input("Public Profile URL", value=default_url)
-            m_bio = st.text_area("Bio (optional)", height=70)
-            m_notes = st.text_input("Observation Notes (optional)")
-
-            submitted_snap = st.form_submit_button("Save Public Profile Snapshot", type="primary")
-            if submitted_snap:
-                try:
-                    snap_record = build_manual_snapshot(
-                        brand_name=m_brand,
-                        snapshot_date=m_date.isoformat(),
-                        followers=int(m_followers),
-                        following=int(m_following),
-                        posts_count=int(m_posts),
-                        username=m_username,
-                        profile_category=m_category,
-                        bio=m_bio,
-                        profile_url=m_url,
-                        avg_likes=float(m_avg_likes) if m_avg_likes > 0 else None,
-                        avg_comments=float(m_avg_comments) if m_avg_comments > 0 else None,
-                        posts_last_30_days=int(m_posts_30d) if m_posts_30d > 0 else None,
-                        notes=m_notes,
-                    )
-                    save_instagram_snapshot(m_brand, snap_record)
-                    st.success(
-                        f"Saved manual public observation for {m_brand} ({m_date.isoformat()})."
-                    )
-                except Exception as form_err:
-                    logger.exception("Manual Instagram snapshot save failed: %s", form_err)
-                    st.error(f"Could not save snapshot: {form_err}")
-
-        st.divider()
-        st.subheader("Record Recent Post Observation (Optional)")
-        with st.form("manual_ig_post_form"):
-            p_brand = st.selectbox("Brand", list(BRANDS.keys()), key="manual_post_brand")
-            pc1, pc2, pc3 = st.columns(3)
-            p_url = pc1.text_input("Post URL", placeholder="https://www.instagram.com/p/...")
-            p_date = pc2.date_input("Post Date")
-            p_type = pc3.selectbox("Post Type", list(ALLOWED_POST_TYPES))
-
-            pc4, pc5 = st.columns(2)
-            p_likes = pc4.number_input("Likes", min_value=0, step=1, value=0)
-            p_comments = pc5.number_input("Comments", min_value=0, step=1, value=0)
-            p_caption = st.text_input("Caption / Short Description (optional)")
-
-            submitted_post = st.form_submit_button("Save Post Observation")
-            if submitted_post:
-                try:
-                    post_record = build_manual_post(
-                        brand_name=p_brand,
-                        post_url=p_url,
-                        post_date=p_date.isoformat(),
-                        post_type=p_type,
-                        likes=int(p_likes),
-                        comments=int(p_comments),
-                        caption=p_caption,
-                        source="manual_public_observation",
-                    )
-                    save_instagram_post(p_brand, post_record)
-                    st.success(f"Saved post observation for {p_brand}.")
-                except Exception as post_err:
-                    logger.exception("Manual Instagram post save failed: %s", post_err)
-                    st.error(f"Could not save post: {post_err}")
-
-    with tab_import:
-        st.subheader("Profile Snapshots CSV Import")
-        st.write("Upload a validated CSV of profile snapshots (source tagged as **CSV Import**).")
-        st.download_button(
-            "Download Profile Snapshots Template",
-            data=get_csv_template(),
-            file_name="unified_fitness_dashboard_instagram_template.csv",
-            mime="text/csv",
-        )
-        upload_brand = st.selectbox("Brand for Profile Import", list(BRANDS.keys()))
-        uploaded_file = st.file_uploader("Upload Profile Snapshots CSV", type=["csv"], key="ig_snap_csv")
-        if uploaded_file is not None and st.button("Import Profile Snapshots", type="primary"):
-            try:
-                parsed_rows, stats = parse_instagram_csv_with_report(
-                    uploaded_file.getvalue(),
-                    upload_brand,
-                )
-                for row in parsed_rows:
-                    save_instagram_snapshot(upload_brand, row)
-                st.success(
-                    f"Imported {stats['rows_imported']} snapshot(s) for {upload_brand}. "
-                    f"Duplicates updated: {stats['duplicates_replaced']} | "
-                    f"Blank rows skipped: {stats['blank_rows_skipped']}."
-                )
-            except Exception as import_err:
-                logger.exception("Instagram profile CSV import failed: %s", import_err)
-                st.error(f"Import failed: {import_err}")
-
-        st.divider()
-        st.subheader("Recent Posts CSV Import (Optional)")
-        st.download_button(
-            "Download Posts CSV Template",
-            data=get_posts_csv_template(),
-            file_name="unified_fitness_dashboard_instagram_posts_template.csv",
-            mime="text/csv",
-        )
-        post_upload_brand = st.selectbox("Brand for Posts Import", list(BRANDS.keys()))
-        uploaded_posts = st.file_uploader("Upload Posts CSV", type=["csv"], key="ig_posts_csv")
-        if uploaded_posts is not None and st.button("Import Post Observations"):
-            try:
-                parsed_posts, post_stats = parse_instagram_posts_csv(
-                    uploaded_posts.getvalue(),
-                    post_upload_brand,
-                )
-                for post in parsed_posts:
-                    save_instagram_post(post_upload_brand, post)
-                st.success(
-                    f"Imported {post_stats['rows_imported']} post(s) for {post_upload_brand}. "
-                    f"Duplicates updated: {post_stats['duplicates_replaced']}."
-                )
-            except Exception as post_import_err:
-                logger.exception("Instagram posts CSV import failed: %s", post_import_err)
-                st.error(f"Posts import failed: {post_import_err}")
-
-    with tab_api:
-        st.write(
-            "Sync authorized Instagram Business/Creator accounts via the official "
-            "Meta Instagram Graph API using environment-configured credentials."
-        )
-        if not api_status["configured"]:
-            st.warning(
-                "Set `INSTAGRAM_ACCESS_TOKEN` and brand account IDs in `.env` "
-                "(see `.env.example`) to enable official API syncing."
-            )
-        else:
-            sync_brand = st.selectbox("Select Brand to Sync", list(BRANDS.keys()), key="ig_sync_brand")
-            env_key = META_ACCOUNT_ENV_KEYS.get(sync_brand, "")
-            ig_user_id = st.text_input(
-                "Instagram Business/Creator Account ID",
-                value=os.getenv(env_key, ""),
-            )
-            if st.button("Fetch from Meta Graph API"):
-                try:
-                    snapshot = fetch_meta_graph_profile(ig_user_id)
-                    save_instagram_snapshot(sync_brand, snapshot)
-                    st.success(f"Synced official Meta API snapshot for {sync_brand}.")
-                except Exception as api_err:
-                    logger.exception("Meta Graph API sync failed for %s: %s", sync_brand, api_err)
-                    st.error(f"Meta Graph API error: {api_err}")
+    render_universal_instagram_page()
 
 
 # =====================================================

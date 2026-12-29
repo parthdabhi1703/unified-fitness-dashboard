@@ -26,6 +26,9 @@ Unified Fitness Dashboard monitors three brands:
 - [INSTALLATION_GUIDE.md](INSTALLATION_GUIDE.md) — Local setup, dependencies & run commands
 - [TESTING_GUIDE.md](TESTING_GUIDE.md) — Automated test suite & verification procedures
 - [AUTHENTICATION.md](AUTHENTICATION.md) — Google OAuth OIDC setup, email allowlist & deployment security
+- [INSTAGRAM_ANALYTICS.md](INSTAGRAM_ANALYTICS.md) — Universal multi-profile Instagram Intelligence workspace
+- [CSV_IMPORT_GUIDE.md](CSV_IMPORT_GUIDE.md) — Flexible CSV column mapping, dedup priority & conflict strategy
+- [ANALYTICS_FORMULAS.md](ANALYTICS_FORMULAS.md) — Engagement, cadence, outlier, hashtag & data-quality formulas
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — Common errors, root causes & fixes
 - [PROJECT_STATUS.md](PROJECT_STATUS.md) — Live stage-wise status tracker
 

@@ -10,6 +10,66 @@ erDiagram
     crawl_runs ||--o{ pages : "contains"
     brands ||--o{ instagram_snapshots : "tracks"
     brands ||--o{ instagram_posts : "tracks"
+    instagram_profiles ||--o{ instagram_posts : "owns"
+    instagram_profiles ||--o{ instagram_import_batches : "imports"
+    instagram_profiles ||--o{ instagram_profile_snapshots : "records"
+    instagram_profiles ||--o{ instagram_analysis_runs : "runs"
+
+    instagram_profiles {
+        INTEGER id PK
+        TEXT username UK "COLLATE NOCASE NOT NULL"
+        TEXT display_name
+        TEXT profile_url
+        TEXT profile_category
+        TEXT bio
+        INTEGER followers "NULLABLE"
+        INTEGER following "NULLABLE"
+        INTEGER posts_count "NULLABLE"
+        TEXT followers_updated_at
+        TEXT timezone "DEFAULT Asia/Kolkata"
+        TEXT notes
+        TEXT created_at
+        TEXT updated_at
+    }
+
+    instagram_import_batches {
+        INTEGER id PK
+        INTEGER profile_id FK "ON DELETE CASCADE"
+        TEXT batch_label
+        TEXT filenames_json
+        INTEGER raw_rows
+        INTEGER unique_posts
+        INTEGER duplicate_rows
+        INTEGER merged_records
+        INTEGER conflicting_records
+        INTEGER invalid_records
+        TEXT conflicts_json
+        TEXT invalid_json
+        TEXT column_mapping_json
+        TEXT data_source
+        TEXT imported_at
+    }
+
+    instagram_profile_snapshots {
+        INTEGER id PK
+        INTEGER profile_id FK "ON DELETE CASCADE"
+        TEXT snapshot_date "YYYY-MM-DD"
+        INTEGER followers "NULLABLE"
+        INTEGER following "NULLABLE"
+        INTEGER posts_count "NULLABLE"
+        TEXT data_source
+        TEXT notes
+        TEXT created_at
+    }
+
+    instagram_analysis_runs {
+        INTEGER id PK
+        INTEGER profile_id FK "NULLABLE ON DELETE CASCADE"
+        TEXT analysis_type
+        TEXT parameters_json
+        TEXT summary_json
+        TEXT created_at
+    }
 
     instagram_snapshots {
         INTEGER id PK
@@ -58,8 +118,12 @@ erDiagram
         TEXT started_at "NOT NULL (UTC ISO-8601)"
         TEXT finished_at "UTC ISO-8601"
         INTEGER total_pages "DEFAULT 0"
+        INTEGER valid_pages "DEFAULT 0"
+        INTEGER playwright_pages "DEFAULT 0"
+        INTEGER degraded_pages "DEFAULT 0"
         REAL average_score "DEFAULT 0"
-        TEXT status "completed | partial | failed"
+        TEXT status "completed | partial | degraded | failed"
+        TEXT diagnostics_json "JSON diagnostics & quality_reasons"
     }
 
     pages {

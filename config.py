@@ -40,7 +40,32 @@ DATABASE_URL = os.getenv(
 MAX_CRAWL_PAGES = int(os.getenv("MAX_CRAWL_PAGES", "20"))
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "15"))
 CRAWL_DELAY_SECONDS = float(os.getenv("CRAWL_DELAY_SECONDS", "0.5"))
+PLAYWRIGHT_ENABLED = os.getenv("PLAYWRIGHT_ENABLED", "true").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+)
 PLAYWRIGHT_TIMEOUT_MS = int(os.getenv("PLAYWRIGHT_TIMEOUT_MS", "60000"))
+PLAYWRIGHT_WAIT_MS = int(os.getenv("PLAYWRIGHT_WAIT_MS", "2000"))
+PLAYWRIGHT_WORD_COUNT_THRESHOLD = int(
+    os.getenv("PLAYWRIGHT_WORD_COUNT_THRESHOLD", "100")
+)
+PLAYWRIGHT_AUTO_INSTALL = os.getenv("PLAYWRIGHT_AUTO_INSTALL", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+PLAYWRIGHT_EXECUTABLE_PATH = os.getenv("PLAYWRIGHT_EXECUTABLE_PATH", "").strip() or None
+
+_raw_js_domains = os.getenv(
+    "JS_REQUIRED_DOMAINS",
+    "sthiroot.com,meeraayurveda.com,bellyvam.com",
+)
+JS_REQUIRED_DOMAINS = {
+    item.strip().lower().removeprefix("www.")
+    for item in _raw_js_domains.split(",")
+    if item.strip()
+}
 
 HEADERS = {
     "User-Agent": os.getenv(

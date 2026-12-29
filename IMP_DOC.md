@@ -297,6 +297,7 @@ flowchart TD
 | 10 | `database/db.py` | No DB-level uniqueness preventing duplicate URLs inside one crawl run | Added `UNIQUE INDEX idx_pages_crawl_url ON pages(crawl_id, url)` + in-memory deduplication before insert. |
 | 11 | `.streamlit/config.toml` | `enableCORS = false` conflicted with `enableXsrfProtection = true` | Set `enableCORS = true` to match Streamlit's secure configuration. |
 | 12 | `analytics/reports.py` | Excel export crashed in `openpyxl` on UTC tz-aware `crawl_dt` column (and lacked full cell/sheet sanitization) | Added `sanitize_dataframe_for_excel()` & `sanitize_sheet_name()` converting tz-aware datetimes to UTC naive, handling lists/dicts/`inf`/XML control chars, preserving numeric columns, and deduplicating sheet names <= 31 chars. Wrapped Reports downloads in error-safe `try/except`. |
+| 13 | `packages.txt`, `website_crawler.py`, `database/db.py`, `app.py` | Streamlit Cloud returned Requests-only crawls (0–4 words, H1=None, scores 47.5/55.0/45.0) because Chromium & OS libs were missing and degraded runs silently replaced valid Playwright crawls | Added root `packages.txt` (`chromium`, `fonts-liberation`), required `playwright>=1.45,<2.0`, smart env/bundled/system Chromium launcher with container-safe flags, 5-step Playwright diagnostics panel, structured `[PLAYWRIGHT *]` logging, completeness-based `select_better_extraction()`, and crawl-quality DB protection keeping valid Playwright runs when newer runs are `degraded`/`failed`. |
 
 ---
 
