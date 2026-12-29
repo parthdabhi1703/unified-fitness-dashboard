@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & Environment
+.env
+.streamlit/secrets.toml
+
+# SQLite runtime artifacts
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+
+# Generated exports
+exports/*.csv
+exports/*.xlsx
+exports/*.pdf
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

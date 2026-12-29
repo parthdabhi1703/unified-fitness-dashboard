@@ -1,0 +1,26 @@
+# Unified Fitness Dashboard Project Status Tracker
+
+| Stage | Name | Status | Notes |
+| --- | --- | --- | --- |
+| Stage 1 | Foundation & Dashboard | **Completed & Verified** | Fixed `pages` bug, Reports indentation, Overview filter, structured logging. |
+| Stage 2 | Website Crawler & SEO Intelligence | **Completed & Verified** | Fixed Playwright cleanup, redirect dedup, duplicate H1 issue; transparent rubric & severity split. |
+| Stage 3 | Database Integration | **Completed & Verified** | Additive migrations, unique `(crawl_id, url)` index, WAL mode, `instagram_snapshots`, `db_path` testability. |
+| Stage 4 | Advanced Analytics | **Completed & Verified** | Metrics, brand comparison, historical trends, previous-vs-latest deltas, prioritized recommendations, filters, Plotly charts. |
+| Stage 5 | Reporting, Instagram Intelligence & Deployment | **Completed & Verified** | CSV/Excel/PDF exports, compliant Meta Graph API + CSV Instagram collector, `.env.example`, `.streamlit/config.toml`, `.gitignore`. |
+
+## Verification Checklist
+- [x] Fix `name 'pages' is not defined` bug in `app.py`
+- [x] Audit & harden `config.py`, `app.py`, `collectors/website_crawler.py`, `collectors/seo_analyzer.py`, `database/db.py`
+- [x] Verify additive migration of existing `data/brandpulse.db` (zero data deleted)
+- [x] Implement Stage 4 (`analytics/*`, `components/*`, UI integration)
+- [x] Implement Stage 5 (`analytics/reports.py`, `collectors/instagram_collector.py`, deployment configs)
+- [x] Write & run automated test suite (`tests/` — 35 tests covering Stages 1–5)
+- [x] Complete full documentation in `docs/`
+
+## Known Optional Dependencies / External Environment Notes
+- `openpyxl` enables `.xlsx` Excel workbook downloads (`pip install openpyxl`).
+- `playwright` + Chromium enables headless JS rendering fallback (`pip install playwright && playwright install chromium`).
+- `INSTAGRAM_ACCESS_TOKEN` enables official Meta Instagram Graph API syncing; without it, manual CSV snapshot imports are supported and unavailable metrics are clearly labeled.
+- Automated tests use mocked HTTP responses and isolated temporary SQLite databases; run **Start Website Crawl** in the Streamlit dashboard with internet access to populate live data for STHIROOT, Meera Ayurveda, and Bellyvam.
+
+*Last updated: All 5 stages implemented and verified by automated tests.*
